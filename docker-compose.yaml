@@ -1,0 +1,7 @@
+services:
+  billiard_bot:
+    build: .
+    container_name: billiard_bot
+    environment:
+      - BOT_TOKEN=<TG_TOKEN> #REPLACE!!!
+    restart: unless-stopped
