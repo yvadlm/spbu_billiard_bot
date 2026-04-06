@@ -6,6 +6,7 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from classes import *
 
 bot = telebot.TeleBot(config.TOKEN)
+registration_sessions = {}
 
 def init_db():
     conn = sqlite3.connect(config.DATABASE_LOC)
@@ -56,53 +57,91 @@ def start_message(message):
 
 # -------- reg section -------
 
-registring_user = User()
+def get_registration_session(chat_id: int) -> dict:
+    return registration_sessions.setdefault(
+        int(chat_id),
+        {
+            "chat_id": int(chat_id),
+            "name": "",
+            "group_id": "",
+        },
+    )
+
+
+def clear_registration_session(chat_id: int) -> None:
+    registration_sessions.pop(int(chat_id), None)
 
 @bot.message_handler(commands=['register'])
 def reg_start(message):
-
+    session = get_registration_session(message.chat.id)
+    session["name"] = ""
+    session["group_id"] = ""
     bot.send_message(message.chat.id, "Введите пожалуйста Фамилию и Имя")
-    registring_user.chat_id = int(message.chat.id)
     bot.register_next_step_handler(message, reg_name_handler)
 
 
 def reg_check_data(message):
+    session = registration_sessions.get(int(message.chat.id))
+    if session is None:
+        bot.send_message(message.chat.id, "Регистрация сбросилась, давай начнем заново через /register")
+        return
+
     reg_check_markup = InlineKeyboardMarkup()
     reg_check_markup.row_width = 2
     reg_check_markup.add(InlineKeyboardButton("Да, все супех!", callback_data="reg:ok"),
                 InlineKeyboardButton("Не, давай переделаем(", callback_data="reg:redo"))
 
-    bot.send_message(message.chat.id, f"Давай проверим все ли правильно:\nТебя зовут: {registring_user.name}\nТвоя группа: {registring_user.group_id}", reply_markup=reg_check_markup)
+    bot.send_message(
+        message.chat.id,
+        (
+            "Давай проверим все ли правильно:\n"
+            f"Тебя зовут: {session['name']}\n"
+            f"Твоя группа: {session['group_id']}"
+        ),
+        reply_markup=reg_check_markup,
+    )
 
 def reg_name_handler(message):
-    registring_user.name = message.text
+    session = get_registration_session(message.chat.id)
+    session["name"] = message.text
 
     bot.send_message(message.chat.id, "Введите группу в формате 25.Б12-пу")
     bot.register_next_step_handler(message, reg_group_handler)
     
 
 def reg_group_handler(message):
-    registring_user.group_id = message.text
+    session = get_registration_session(message.chat.id)
+    session["group_id"] = message.text
     reg_check_data(message)
 
 
 @bot.callback_query_handler(func=lambda call: call.data in ['reg:ok', 'reg:redo'])
 def reg_callback_handler(call):
-    if registring_user.name == "":
+    session = registration_sessions.get(int(call.message.chat.id))
+    if session is None or session["name"] == "":
         bot.answer_callback_query(call.id, "UNF")
-        bot.edit_message_reply_markup(chat_id=call.message.id, message_id=call.message.id, reply_markup=None)
+        bot.edit_message_reply_markup(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=None,
+        )
+        return
     
     if call.data == "reg:ok":
-        registring_user.write_user(cur, conn)
+        User(
+            chat_id=session["chat_id"],
+            name=session["name"],
+            group_id=session["group_id"],
+            admin=False,
+        ).write_user(cur, conn)
         bot.answer_callback_query(call.id, "fine")
-        registring_user.name = ""
-        registring_user.group_id = ""
-        registring_user.chat_id = ""
-        registring_user.admin = False
+        clear_registration_session(call.message.chat.id)
         bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.id, text="Ура, вы зарегистрированы!")
         menu(call.message)
 
     elif call.data == "reg:redo":
+        session["name"] = ""
+        session["group_id"] = ""
         bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.id, text="Хорошо, давай еще раз\nВведите пожалуйста Фамилию и Имя")
         bot.register_next_step_handler(call.message, reg_name_handler)
         
@@ -230,18 +269,17 @@ def menu_query_handler(call):
 def admin(message):
     us = User().get_user(message.chat.id)
 
-    if us.admin == False: pass
+    if us.admin == True:
+        admin_markup = InlineKeyboardMarkup()
+        admin_markup.row_width = 2
+        admin_markup.add(InlineKeyboardButton("Создать турнирную сетку", callback_data="admin:create_bracket"),
+                        InlineKeyboardButton("Активные игры", callback_data="admin:active_games"),
+                        InlineKeyboardButton("Законченные игры", callback_data="admin:finished_games"),
+                        InlineKeyboardButton("Назначит победителя", callback_data="admin:set_winner"),
+                        InlineKeyboardButton("Удалить игры", callback_data="admin:delete_games"),
+                        InlineKeyboardButton("Добавить админа", callback_data="admin:add_admin"))
 
-    admin_markup = InlineKeyboardMarkup()
-    admin_markup.row_width = 2
-    admin_markup.add(InlineKeyboardButton("Создать турнирную сетку", callback_data="admin:create_bracket"),
-                    InlineKeyboardButton("Активные игры", callback_data="admin:active_games"),
-                    InlineKeyboardButton("Законченные игры", callback_data="admin:finished_games"),
-                    InlineKeyboardButton("Назначит победителя", callback_data="admin:set_winner"),
-                    InlineKeyboardButton("Удалить игры", callback_data="admin:delete_games"),
-                    InlineKeyboardButton("Добавить админа", callback_data="admin:add_admin"))
-
-    bot.send_message(message.chat.id, text="Админка", reply_markup=admin_markup)
+        bot.send_message(message.chat.id, text="Админка", reply_markup=admin_markup)
 
 
 @bot.callback_query_handler(func=lambda call: "admin:" in call.data)
